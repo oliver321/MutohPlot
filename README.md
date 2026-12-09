@@ -1,4 +1,4 @@
-# MutohPlot v0.1.0
+# MutohPlot v0.1.1
 
 MutohPlot konvertiert und überträgt HP-GL- und SVG-Zeichnungen für den
 Mutoh XP-500.

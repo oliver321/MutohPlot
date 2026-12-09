@@ -67,10 +67,14 @@ class PreparedQueueStore:
 
     def update(self, token: str, **changes) -> None:
         with self.lock:
-            for item in self._items:
+            for index, item in enumerate(self._items):
                 if item.get("token") == token:
-                    item.update(changes)
-                    self._save()
+                    self._items[index] = {**item, **changes}
+                    try:
+                        self._save()
+                    except Exception:
+                        self._items[index] = item
+                        raise
                     return
         raise KeyError(token)
 

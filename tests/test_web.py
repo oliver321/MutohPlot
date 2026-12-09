@@ -65,6 +65,34 @@ def test_prepare_keeps_multiple_jobs_in_queue():
     assert app.queue_snapshot()[0]["source_bytes"] == len(SIMPLE_HPGL.encode("utf-8"))
 
 
+def test_prepared_plot_can_be_revised_at_queue_capacity(monkeypatch, tmp_path):
+    monkeypatch.setattr("mutohplot.web.MAX_QUEUE_ITEMS", 1)
+    profiles = PenProfileStore(tmp_path / "test-pens.json")
+    profile = standard_profile()
+    profile["pens"]["5"]["color"] = "#ff0000"
+    profiles.put(profile)
+    app = WebApplication(profile_store=profiles)
+    previous = app.prepare("test.svg", SIMPLE_SVG, {})
+    token = previous["token"]
+
+    with pytest.raises(RuntimeError, match="Warteschlange"):
+        app.prepare("additional.hpgl", SIMPLE_HPGL, {})
+
+    updated = app.prepare(
+        "test.svg", SIMPLE_SVG, {"pen_map": {"red": 5}}, replace_token=token
+    )
+
+    assert updated["token"] == token
+    assert updated["preview_url"] != previous["preview_url"]
+    assert updated["pens"] == {"red": 5}
+    assert [item["token"] for item in app.queue_snapshot()] == [token]
+    assert len(app.jobs.snapshot()) == 1
+    restored = WebApplication(profile_store=profiles)
+    assert 'stroke="#ff0000"' in restored.state.prepared[token].preview_svg
+    assert b"SP5;" in restored.state.prepared[token].data
+    assert restored.draft(token)["source"] == SIMPLE_SVG
+
+
 def test_queue_can_be_reordered_and_removed():
     app = WebApplication()
     first = app.prepare("one.hpgl", SIMPLE_HPGL, {"optimize": False})
@@ -248,7 +276,7 @@ def test_web_queues_changed_options_during_active_preview():
     assert "if(previewQueued){previewQueued=false;requestPreview()}" in PAGE
     assert "$('paper').onchange=()=>setPlotPaper()" in PAGE
     assert "requestPreview()" in PAGE
-    assert "const format=j.paper.toUpperCase()" in PAGE
+    assert "Format: `${result.paper.toUpperCase()}" in PAGE
 
 
 def test_web_shows_paper_plot_margin_and_scale_summary_above_preview():
@@ -256,7 +284,7 @@ def test_web_shows_paper_plot_margin_and_scale_summary_above_preview():
     for heading in ("Blatt", "Plot", "Ränder", "Skalierung"):
         assert f"<strong>{heading}</strong>" in PAGE
     assert "function renderPlotInfo(j)" in PAGE
-    assert "renderPlotControls();renderPlotInfo(j)" in PAGE
+    assert "renderPlotInfo(result)" in PAGE
 
 
 def test_web_is_split_into_four_navigation_pages():
@@ -466,6 +494,62 @@ def test_xoff_wait_is_visible_in_web_status():
     resume.set()
     assert app.state.transmission_done.wait(2)
     assert app.state.snapshot()["status"] == "complete"
+
+
+def test_plot_remains_abortable_while_the_device_buffer_is_busy(monkeypatch):
+    empty = threading.Event()
+    empty.set()
+    reported_busy = threading.Event()
+    aborted = threading.Event()
+
+    def sender(data, settings, profile, progress, control=None):
+        empty.clear()
+        progress(len(data), len(data))
+
+    def buffer_empty(settings):
+        if not empty.is_set():
+            reported_busy.set()
+        return empty.is_set()
+
+    def abort(settings):
+        empty.set()
+        aborted.set()
+        return True
+
+    monkeypatch.setattr("mutohplot.web.plotter_buffer_empty", buffer_empty)
+    monkeypatch.setattr("mutohplot.web.abort_plotter", abort)
+    app = WebApplication(sender=sender)
+    app.uses_plotter = True
+    prepared = app.prepare("test.hpgl", SIMPLE_HPGL, {})
+    app.start(prepared["token"], "/dev/fake")
+
+    assert reported_busy.wait(2)
+    status = app.reported_status()
+    assert status["status"] == "plotting"
+    assert status["sent"] == status["total"]
+    assert app.queue_snapshot()[0]["status"] == "plotting"
+
+    app.control("cancel")
+    assert app.state.transmission_done.wait(2)
+    assert aborted.is_set()
+    assert app.reported_status()["status"] == "cancelled"
+
+
+def test_buffered_plot_after_restart_can_be_detected_and_aborted(monkeypatch):
+    empty = threading.Event()
+
+    def abort(settings):
+        empty.set()
+        return True
+
+    monkeypatch.setattr("mutohplot.web.plotter_buffer_empty", lambda settings: empty.is_set())
+    monkeypatch.setattr("mutohplot.web.abort_plotter", abort)
+    app = WebApplication()
+
+    assert app.state.snapshot()["status"] == "idle"
+    assert app.reported_status()["status"] == "plotting"
+    app.control("cancel")
+    assert app.reported_status()["status"] == "cancelled"
 
 
 def test_start_rejects_unknown_or_stale_preview():

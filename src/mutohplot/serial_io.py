@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic, sleep
 
@@ -104,7 +104,9 @@ def serial_status(settings):
         connection.close()
 
 
-def _read_plotter_response(connection, timeout_s: float, command: str) -> str:
+def _read_plotter_response(
+    connection, timeout_s: float, command: str, *, require_terminator: bool = False
+) -> str:
     deadline = monotonic() + timeout_s
     data = bytearray()
     while monotonic() < deadline:
@@ -113,12 +115,47 @@ def _read_plotter_response(connection, timeout_s: float, command: str) -> str:
             data.extend(chunk)
             if b"\r" in data or b"\n" in data:
                 break
-    if not data:
+    if not data or (require_terminator and b"\r" not in data and b"\n" not in data):
         raise SerialTransmissionError(f"Der Plotter hat nicht auf {command} geantwortet")
     try:
         return bytes(data).decode("ascii").strip()
     except UnicodeDecodeError as error:
         raise SerialTransmissionError("Der Plotter hat eine ungültige Antwort gesendet") from error
+
+
+def _buffer_empty(connection, timeout_s: float) -> bool:
+    connection.write(b"\x1b.O")
+    response = _read_plotter_response(connection, timeout_s, "ESC.O", require_terminator=True)
+    response = response.replace(chr(XON), "").replace(chr(XOFF), "").strip()
+    if not re.fullmatch(r"[0-9]{1,5}", response) or int(response) > 65535:
+        raise SerialTransmissionError("Ungültige Plotterstatus-Antwort")
+    # HP-GL extended status bit 3 indicates an empty input buffer.
+    return bool(int(response) & 8)
+
+
+def plotter_buffer_empty(settings, connection_factory=None) -> bool:
+    connection = (connection_factory or open_serial)(
+        replace(settings, timeout_s=0.1, write_timeout_s=0.5)
+    )
+    try:
+        return _buffer_empty(connection, 0.4)
+    finally:
+        connection.close()
+
+
+def abort_plotter(settings, connection_factory=None) -> bool:
+    connection = (connection_factory or open_serial)(
+        replace(settings, timeout_s=0.1, write_timeout_s=0.5)
+    )
+    try:
+        connection.write(b"\x1b.K")
+        for _ in range(5):
+            if _buffer_empty(connection, 0.4):
+                return True
+            sleep(0.2)
+        return False
+    finally:
+        connection.close()
 
 
 def query_hard_clip(settings, timeout_s: float = 5.0, connection_factory=None) -> dict:
@@ -271,6 +308,9 @@ def send_bytes(
                 f"Serial flush on {settings.port} failed after {sent}/{len(data)} bytes: {error}"
             ) from error
         return sent
+    except SerialTransmissionCancelled:
+        connection.reset_output_buffer()
+        raise
     finally:
         connection.close()
 

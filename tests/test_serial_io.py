@@ -4,6 +4,8 @@ from mutohplot.serial_io import (
     BUFFER_PROFILES,
     SerialSettings,
     SerialTransmissionError,
+    abort_plotter,
+    plotter_buffer_empty,
     query_hard_clip,
     send_bytes,
     wait_until_resumed,
@@ -45,6 +47,32 @@ class Fake:
 
     def close(self):
         self.closed = True
+
+
+class StatusPlotter(Fake):
+    def __init__(self):
+        super().__init__()
+        self.busy = True
+
+    def write(self, block):
+        if block == b"\x1b.O":
+            self.incoming.extend(b"\x13386\r" if self.busy else b"\x11394\r")
+        elif block == b"\x1b.K":
+            self.busy = False
+        return super().write(block)
+
+
+def test_plotter_buffer_status_and_abort():
+    plotter = StatusPlotter()
+    def connect(settings):
+        return plotter
+
+    settings = SerialSettings("/dev/fake")
+
+    assert plotter_buffer_empty(settings, connect) is False
+    assert abort_plotter(settings, connect) is True
+    assert bytes(plotter.data) == b"\x1b.O\x1b.K\x1b.O"
+    assert plotter.closed
 
 
 def test_profiles_match_xp500_buffers():

@@ -267,20 +267,19 @@ Für einen automatischen Start auf dem Raspberry Pi liegt unter
 
 ### Installation auf dem MutohPlot-Raspberry-Pi
 
-Der derzeit verwendete Raspberry Pi ist unter `10.200.0.114` erreichbar. Die
-Weboberfläche wird getrennt vom produktiven Checkout unter
-`/home/oliver/MutohPlot-web` installiert. Nach der Installation ist sie im
-lokalen Netz unter <http://10.200.0.114:8040> erreichbar.
+Der derzeit verwendete Raspberry Pi ist unter `10.200.0.114` erreichbar. Das
+Deployment erfolgt aus dem produktiven Checkout mit `deploy/deploy.sh`: Jede
+Version landet in einem eigenen Release-Verzeichnis unter
+`~/.local/share/mutohplot/releases`, der Symlink `~/.local/share/mutohplot/current`
+zeigt auf die aktive Version und der User-Dienst `mutohplot-web.service`
+startet von dort. Stift-, Kalibrierungs-, Warteschlangen- und Verlaufsdaten in
+`~/.config/mutohplot` bleiben bei einem Update erhalten und werden gesichert.
+Die Weboberfläche ist im lokalen Netz unter <http://10.200.0.114:8040>
+erreichbar.
 
 ```bash
-cd /home/oliver/MutohPlot-web
-python3 -m venv .venv
-.venv/bin/python -m pip install -e . pytest
-.venv/bin/python -m pytest -q
-mkdir -p "$HOME/.config/systemd/user"
-cp deploy/mutohplot-web.service "$HOME/.config/systemd/user/mutohplot-web.service"
-systemctl --user daemon-reload
-systemctl --user enable --now mutohplot-web.service
+cd /home/oliver/MutohPlot
+bash deploy/deploy.sh .
 ```
 
 Status prüfen, Dienst neu starten und das laufende Protokoll anzeigen:
@@ -295,7 +294,7 @@ Die serielle Schnittstelle des XP-500 kann so kontrolliert werden:
 
 ```bash
 ls -l /dev/ttyUSB0
-/home/oliver/MutohPlot-web/.venv/bin/mutohplot serial-status /dev/ttyUSB0
+$HOME/.local/share/mutohplot/current/.venv/bin/mutohplot serial-status /dev/ttyUSB0
 ```
 
 Die User-Unit startet automatisch bei der Anmeldung von `oliver`. Soll die
